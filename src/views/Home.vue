@@ -1,22 +1,26 @@
 <template>
-  <div class="flex">
-    <Sidebar />
-    <div class="ml-64 w-full">
-      <Home />
-    </div>
-  </div>
+  <a class="skip-link button" href="#conteudo" @click.prevent="focusContent">Pular para o conteúdo</a>
+  <Sidebar />
+  <main id="conteudo" ref="content" tabindex="-1">
+    <RouterView />
+  </main>
 </template>
 
 <script setup>
-import { useRouter } from 'vue-router'
-import Home from '../components/Home.vue'
+import { nextTick, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
 
+const content = ref(null)
+const route = useRoute()
 
-const router = useRouter()
-
-const logout = () => {
-  localStorage.removeItem('auth')
-  router.push('/login')
+function focusContent() {
+  content.value?.focus()
 }
+
+watch(() => route.name, async () => {
+  await nextTick()
+  window.scrollTo(0, 0)
+  focusContent()
+})
 </script>

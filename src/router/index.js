@@ -1,17 +1,27 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import Home from '../views/Home.vue'
 import Login from '../views/Login.vue'
+import Kanban from '../components/Home.vue'
 
 const routes = [
   {
     path: '/',
-    redirect: '/login'
-  },
-  {
-    path: '/app',
-    name: 'Home',
     component: Home,
-    meta: { requiresAuth: true }
+    meta: { requiresAuth: true },
+    children: [
+      { path: '', redirect: { name: 'Dashboard' } },
+      { path: 'app', name: 'Home', component: Kanban },
+      {
+        path: 'dashboard',
+        name: 'Dashboard',
+        component: () => import('../views/Dashboard.vue')
+      },
+      {
+        path: 'relatorios',
+        name: 'Reports',
+        component: () => import('../views/Reports.vue')
+      }
+    ]
   },
   {
     path: '/login',
@@ -34,7 +44,7 @@ router.beforeEach((to, from, next) => {
       next('/login')
     } 
     else if (to.meta.requiresGuest && isAuthenticated) {
-      next('/app')
+      next({ name: 'Dashboard' })
     } else {
       next()
     }

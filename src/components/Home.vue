@@ -1,386 +1,262 @@
 <template>
-  <div class="p-6 bg-gradient-to-br from-slate-800 via-slate-600 to-slate-700 min-h-screen">
-    <div class="flex gap-6 overflow-x-auto pb-4">
-      <div
-        v-for="(group, status) in groupedTasks"
-        :key="status"
-        class="flex-shrink-0 w-80 bg-white rounded-xl shadow-lg p-4 space-y-4 border border-gray-200"
-        :style="{ minHeight: 'calc(100vh - 50px)', maxHeight: 'calc(100vh - 50px)' }" 
-        :data-status="status"
-        @dragover.prevent="handleDragOver"
-        @drop="handleDrop"
-      >
-        <!-- Título da coluna -->
-        <h2 class="text-lg font-bold text-gray-700 tracking-wide flex items-center justify-between">
-          {{ getStatusLabel(status) }}
-          <!-- Badge opcional com quantidade -->
-          <span class="bg-slate-200 text-slate-800 text-xs px-2 py-0.5 rounded-full">
-            {{ group.length }}
-          </span>
-        </h2>
-        <!-- Botão de adicionar -->
-        <button
-          v-if="status === 'pending'"
-          @click="openModal"
-          class="mt-2 w-full py-2 text-sm bg-teal-500 hover:bg-teal-700 text-white rounded-lg transition disabled:opacity-50 disabled:cursor-not-allowed"
-          :disabled="isTasksLoading"
-        >
-          + Nova Tarefa Diária
-        </button>
-        <!-- Lista de tarefas -->
-        <div class="flex-1 overflow-y-auto custom-scrollbar p-2" :style="{ maxHeight: 'calc(100vh - 200px)' }">
-          <div v-if="isTasksLoading" class="flex justify-center items-center min-h-[300px] h-full w-full">
-            <svg class="animate-spin h-6 w-6 text-gray-400" fill="none" viewBox="0 0 24 24">
-              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
-            </svg>
-          </div>
-          <draggable
-            v-else
-            :list="group"
-            :group="{ name: 'tasks' }"
-            item-key="id"
-            :disabled="status === 'completed'"
-          >
-            <template #item="{ element }">
-              <div :data-id="element.id">
-                <TaskItem
-                  :task="element"
-                  :status="status"
-                  @delete="confirmDeleteTask"
-                  @dragstart="(e) => onDragStart(e, element.id)"
-                />
-              </div>
-            </template>
-          </draggable>
-        </div>
+  <div class="page">
+    <header class="page-header">
+      <div>
+        <h1>Quadro de tarefas</h1>
+        <p><time :datetime="date">{{ formatDay(date) }}</time></p>
       </div>
-    </div>
+      <div class="page-header-actions">
+        <span v-if="!isLoading && !loadFailed" class="small subtle numeric">{{ tasks.length }} de {{ dailyLimit }} vagas</span>
+        <button type="button" class="button button-primary" :disabled="isLoading || loadFailed || isFull" @click="openCreate">
+          Nova tarefa
+        </button>
+      </div>
+    </header>
 
-    <!-- Modal de criação de tarefa -->
-    <div v-if="isModalOpen" class="fixed inset-0 flex items-center justify-center">
-      <!-- Modal com borda suave e sombra -->
-      <div class="bg-slate-700 p-6 rounded-2xl shadow-md w-96 ">
-        <h2 class="text-lg font-bold text-white mb-4">Nova Tarefa Diária</h2>
-        <form @submit.prevent="createTask">
-          <div class="mb-4">
-            <label for="taskName" class="block text-sm font-semibold text-white">Titulo da Tarefa</label>
-            <input
-              type="text"
-              id="taskName"
-              v-model="newTask.title"
-              class="mt-1 p-2 w-full text-slate-300 border border-white rounded-lg"
-              required
+    <p aria-live="polite" class="sr-only">{{ announcement }}</p>
+    <p v-if="isFull" class="notice subtle">Você atingiu o limite diário. Excluir uma tarefa em aberto libera uma vaga.</p>
+    <p v-if="isLoading" class="notice subtle" role="status">Carregando o quadro…</p>
+    <div v-else-if="loadFailed" class="notice notice-error" role="alert">
+      <p>Não foi possível carregar o quadro.</p>
+      <button type="button" class="button" @click="loadTasks">Tentar novamente</button>
+    </div>
+    <div v-else class="stack">
+      <p v-if="remainingTime" class="small subtle">Tempo restante no quadro de hoje <strong class="numeric">{{ remainingTime }}</strong></p>
+      <p v-if="moveError" class="notice notice-error" role="alert">{{ moveError }}</p>
+      <div class="board">
+        <section
+          v-for="(column, status) in taskStatuses"
+          :key="status"
+          class="lane"
+          :class="{ 'lane-drop': dropTarget === status }"
+          :data-status="status"
+          :aria-labelledby="'lane-' + status"
+          @dragover="markTarget($event, status)"
+          @dragleave="clearTarget($event, status)"
+          @drop="dropTask($event, status)"
+        >
+          <div class="lane-heading">
+            <h2 :id="'lane-' + status">{{ column.plural }}</h2>
+            <span class="numeric" :aria-label="groupedTasks[status].length + ' tarefas'">{{ groupedTasks[status].length }}</span>
+          </div>
+          <div v-if="groupedTasks[status].length" class="lane-items">
+            <TaskItem
+              v-for="task in groupedTasks[status]"
+              :key="task.id"
+              :task="task"
+              :busy="movingTaskIds.has(task.id)"
+              @delete="openDelete"
+              @move="moveTask"
+              @dragstart="startDrag"
+              @dragend="resetDrag"
             />
           </div>
-          <div class="mb-4">
-            <label for="taskDescription" class="block text-sm font-semibold text-white">Descrição</label>
-            <textarea
-              id="taskDescription"
-              v-model="newTask.description"
-              class="mt-1 p-2 w-full border border-white rounded-lg text-slate-300"
-              rows="4"
-            ></textarea>
-          </div>
-          <div class="flex justify-between">
-            <button
-              type="button"
-              @click="closeModal"
-              class="text-sm bg-slate-600 hover:bg-slate-700 py-2 px-4 rounded-lg text-white"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              class="py-2 px-4 bg-teal-500 hover:bg-teal-700 text-white rounded-lg transition flex items-center justify-center min-w-[100px]"
-              :disabled="isLoading"
-            >
-              <svg
-                v-if="isLoading"
-                class="animate-spin h-5 w-5 text-white"
-                xmlns="http://www.w3.org/2000/svg"
-                fill="none"
-                viewBox="0 0 24 24"
-              >
-                <circle
-                  class="opacity-25"
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  stroke="currentColor"
-                  stroke-width="4"
-                ></circle>
-                <path
-                  class="opacity-75"
-                  fill="currentColor"
-                  d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
-                ></path>
-              </svg>
-              <span v-else>Criar</span>
-            </button>
-          </div>
-        </form>
+          <p v-else class="lane-blank">{{ emptyColumn[status] }}</p>
+        </section>
       </div>
     </div>
 
-    <!-- Modal de Confirmação de Exclusão -->
-    <div v-if="isDeleteModalOpen" class="fixed inset-0 flex items-center justify-center bg-black/50 z-50">
-      <div class="bg-white p-6 rounded-xl shadow-lg max-w-sm w-full space-y-4">
-        <h2 class="text-lg font-bold text-gray-800">Excluir Tarefa?</h2>
-        <p class="text-sm text-gray-600">Tem certeza que deseja excluir a tarefa <strong>{{ taskIdToDelete?.title }}</strong>?</p>
-        <div class="flex justify-end gap-3 mt-4">
-          <button
-            class="px-4 py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-gray-700 text-sm"
-            @click="isDeleteModalOpen = false"
-          >
-            Cancelar
-          </button>
-          <button
-            @click="proceedDeleteTask"
-            :disabled="isDeleting"
-            class="py-2 px-4 bg-red-600 hover:bg-red-700 text-white rounded-lg flex items-center justify-center gap-2 transition disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <svg
-              v-if="isDeleting"
-              class="animate-spin h-5 w-5 text-white"
-              xmlns="http://www.w3.org/2000/svg"
-              fill="none"
-              viewBox="0 0 24 24"
-            >
-              <circle
-                class="opacity-25"
-                cx="12"
-                cy="12"
-                r="10"
-                stroke="currentColor"
-                stroke-width="4"
-              ></circle>
-              <path
-                class="opacity-75"
-                fill="currentColor"
-                d="M4 12a8 8 0 018-8v4l3-3-3-3v4a8 8 0 00-8 8z"
-              ></path>
-            </svg>
-            <span>{{ isDeleting ? 'Excluindo...' : 'Excluir' }}</span>
+    <dialog ref="createDialog" class="dialog" aria-labelledby="create-title" @cancel="preventCancelWhileSaving">
+      <form @submit.prevent="createTask">
+        <h2 id="create-title" class="section-title">Nova tarefa</h2>
+        <label class="field">
+          Título
+          <input v-model.trim="draft.title" class="control" required maxlength="255" autofocus />
+        </label>
+        <label class="field">
+          Descrição
+          <textarea v-model.trim="draft.description" class="control" rows="4" required />
+        </label>
+        <p v-if="dialogError" class="notice-error small" role="alert">{{ dialogError }}</p>
+        <div class="dialog-actions">
+          <button type="button" class="button" :disabled="saving" @click="createDialog.close()">Cancelar</button>
+          <button type="submit" class="button button-primary" :disabled="saving">{{ saving ? 'Criando…' : 'Criar tarefa' }}</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog ref="deleteDialog" class="dialog" aria-labelledby="delete-title" @cancel="preventCancelWhileSaving">
+      <div class="dialog-content">
+        <h2 id="delete-title" class="section-title">Excluir tarefa?</h2>
+        <p class="break-text">“{{ taskToDelete?.title }}” será removida do quadro e dos relatórios.</p>
+        <p v-if="dialogError" class="notice-error small" role="alert">{{ dialogError }}</p>
+        <div class="dialog-actions">
+          <button type="button" class="button" :disabled="saving" autofocus @click="deleteDialog.close()">Cancelar</button>
+          <button type="button" class="button button-danger" :disabled="saving" @click="deleteTask">
+            {{ saving ? 'Excluindo…' : 'Excluir tarefa' }}
           </button>
         </div>
       </div>
-    </div>
-
-    <!-- Modal de Erro -->
-    <div v-if="isErrorModalOpen" class="fixed inset-0 flex items-center justify-center bg-black/50 z-50">
-      <div class="bg-slate-800 p-6 rounded-xl shadow-lg max-w-sm w-full space-y-4">
-        <h2 class="text-xl font-bold text-white">Atenção</h2>
-        <p class="text-md text-slate-300">{{ errorMessage }}</p>
-        <div class="flex justify-end gap-3 mt-4">
-          <button
-            class="px-4 py-2 rounded-lg bg-slate-600 hover:bg-slate-700 text-white text-sm"
-            @click="closeErrorModal"
-          >
-            Fechar
-          </button>
-        </div>
-      </div>
-    </div>
-
+    </dialog>
   </div>
 </template>
 
-<style scoped>
-  .custom-scrollbar::-webkit-scrollbar {
-    width: 8px; 
-  }
-
-  .custom-scrollbar::-webkit-scrollbar-thumb {
-    background-color: rgba(155, 155, 155, 0.5);
-    border-radius: 10px;
-    border: 2px solid rgba(252, 252, 252, 0.774); 
-    transition: background-color 0.3s ease; 
-  }
-
-  .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(100, 100, 100, 0.8); 
-  }
-
-  .custom-scrollbar::-webkit-scrollbar-track {
-    background: #f1f1f1;
-    border-radius: 10px;
-  }
-  .completed-card {
-    cursor: default;
-  }
-</style>
-
 <script setup>
-import { ref, computed } from 'vue'
-import draggable from 'vuedraggable'
-import TaskItem from '../components/TaskItem.vue'
-import { getTasks, updateTask, createTask as apiCreate, deleteTask as apiDelete } from '../services/api'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import TaskItem from './TaskItem.vue'
+import { createTask as apiCreate, deleteTask as apiDelete, getTasks, updateTask } from '../services/api'
+import { formatDay, localDay, taskStatuses, timezone } from '../taskPresentation'
 
+const dailyLimit = 10
+const localTime = new Intl.DateTimeFormat('sv-SE', { timeStyle: 'short', timeZone: timezone, hourCycle: 'h23' })
+const emptyColumn = {
+  pending: 'Nenhuma tarefa pendente.',
+  in_progress: 'Nenhuma tarefa em andamento.',
+  completed: 'Nenhuma tarefa concluída.'
+}
+const now = ref(Date.now())
+const date = ref(localDay.format(now.value))
 const tasks = ref([])
-const isModalOpen = ref(false)
-const isLoading = ref(false)
-const isDeleteModalOpen = ref(false)
-const taskIdToDelete = ref(null)
-const isDeleting = ref(false)
-const isErrorModalOpen = ref(false)
-const isTasksLoading = ref(true)
-const errorMessage = ref('')
-const newTask = ref({
-  title: '',
-  description: ''
+const isLoading = ref(true)
+const loadFailed = ref(false)
+const draft = ref({ title: '', description: '' })
+const createDialog = ref(null)
+const deleteDialog = ref(null)
+const taskToDelete = ref(null)
+const dialogError = ref('')
+const moveError = ref('')
+const announcement = ref('')
+const saving = ref(false)
+const movingTaskIds = reactive(new Set())
+const draggedTask = ref(null)
+const dropTarget = ref(null)
+let clock
+
+const isFull = computed(() => tasks.value.length >= dailyLimit)
+const groupedTasks = computed(() => Object.fromEntries(Object.keys(taskStatuses).map(status =>
+  [status, tasks.value.filter(task => task.status === status)]
+)))
+const remainingTime = computed(() => {
+  if (localDay.format(now.value) !== date.value || !tasks.value.some(task => task.status !== 'completed')) return ''
+  const [hour, minute] = localTime.format(now.value).split(':').map(Number)
+  const remaining = 1440 - hour * 60 - minute
+  return `${Math.floor(remaining / 60)}h ${String(remaining % 60).padStart(2, '0')}m`
 })
 
-const fetchTasks = async () => {
-  isTasksLoading.value = true
+async function loadTasks() {
+  isLoading.value = true
+  loadFailed.value = false
   try {
     tasks.value = await getTasks()
-  } catch (error) {
-    console.error('Erro ao carregar tasks', error)
-  } finally {
-    isTasksLoading.value = false
-  }
-}
-
-const statuses = [
-  { key: 'pending', label: 'Pendente' },
-  { key: 'in_progress', label: 'Em Progresso' },
-  { key: 'completed', label: 'Concluída' }
-]
-
-const groupedTasks = computed(() => {
-  return statuses.reduce((acc, { key }) => {
-    acc[key] = tasks.value.filter(t => t.status === key)
-    return acc
-  }, {})
-})
-
-const openModal = () => {
-  isModalOpen.value = true
-}
-
-const closeModal = () => {
-  isModalOpen.value = false
-  newTask.value = { title: '', description: '' }
-}
-
-const createTask = async () => {
-  if (newTask.value.title.trim() === '') return
-
-  isLoading.value = true
-  try {
-    await apiCreate(newTask.value)
-    await fetchTasks()
-    closeModal()
-  } catch (error) {
-    console.error('Erro ao criar tarefa', error)
-    const errorMessage = error.response?.data?.message || 'Erro ao criar tarefa. Tente novamente mais tarde.'
-    openErrorModal(errorMessage)
+    date.value = localDay.format(new Date())
+  } catch {
+    loadFailed.value = true
   } finally {
     isLoading.value = false
   }
 }
 
-const onDragStart = (event, id) => {
-  event.dataTransfer.setData("task-id", id)
+function openCreate() {
+  draft.value = { title: '', description: '' }
+  dialogError.value = ''
+  createDialog.value.showModal()
 }
 
-const onDragEnd = async (event) => {
-  const id = parseInt(event.item?.dataset?.id)
+function openDelete(task) {
+  taskToDelete.value = task
+  dialogError.value = ''
+  deleteDialog.value.showModal()
+}
 
-  if (!id) return
+function preventCancelWhileSaving(event) {
+  if (saving.value) event.preventDefault()
+}
 
-  const task = tasks.value.find(t => t.id === id)
-  const toColumn = event.to?.closest('[data-status]')
+function focusTask(id) {
+  document.getElementById('task-' + id)?.focus()
+}
 
-  if (!task || !toColumn) return
-
-  const newStatus = toColumn.dataset.status
-
-  if (newStatus && task.status !== newStatus) {
-    task.status = newStatus
-    await updateTask(task.id, task)
-
-    tasks.value = tasks.value.map(t =>
-      t.id === task.id ? { ...t, status: newStatus } : t
-    )
+async function createTask() {
+  if (!draft.value.title || !draft.value.description) {
+    dialogError.value = 'Preencha o título e a descrição.'
+    return
   }
-}
-
-const handleDragOver = (event) => {
-  event.preventDefault();
-}
-
-const handleDrop = (event) => {
-  event.preventDefault();
-
-  const newStatus = event.currentTarget.dataset.status;
-  const id = event.dataTransfer.getData("task-id");
-  const task = tasks.value.find(t => t.id === parseInt(id));
-
-  if (task && newStatus && task.status !== newStatus) {
-    task.status = newStatus;
-
-    updateTask(task.id, task);
-
-    tasks.value = tasks.value.map(t =>
-      t.id === task.id ? { ...t, status: newStatus } : t
-    );
-  }
-}
-
-const deleteTask = async (id) => {
-  const confirmDelete = window.confirm('Tem certeza que deseja excluir esta tarefa?')
-
-  if (!confirmDelete) return
-
+  saving.value = true
+  dialogError.value = ''
   try {
-    await apiDelete(id)
-    tasks.value = tasks.value.filter(t => t.id !== id)
+    const task = await apiCreate(draft.value)
+    if (date.value !== localDay.format(new Date())) await loadTasks()
+    else tasks.value.push(task)
+    createDialog.value.close()
+    announcement.value = 'Tarefa criada.'
+    await nextTick()
+    focusTask(task.id)
   } catch (error) {
-    console.error('Erro ao excluir tarefa', error)
-  }
-}
-
-const proceedDeleteTask = async () => {
-  if (!taskIdToDelete.value?.id) return
-
-  isDeleting.value = true
-
-  try {
-    await apiDelete(taskIdToDelete.value.id)
-    tasks.value = tasks.value.filter(t => t.id !== taskIdToDelete.value.id)
-  } catch (error) {
-    console.error('Erro ao excluir tarefa', error)
+    const data = error.response?.data
+    dialogError.value = data?.errors?.title?.[0] || data?.errors?.description?.[0] || data?.message || 'Não foi possível criar a tarefa.'
   } finally {
-    isDeleteModalOpen.value = false
-    isDeleting.value = false
-    taskIdToDelete.value = null
-    fetchTasks()
+    saving.value = false
   }
 }
 
-const confirmDeleteTask = (id) => {
-  taskIdToDelete.value = id
-  isDeleteModalOpen.value = true
+async function deleteTask() {
+  const task = taskToDelete.value
+  saving.value = true
+  dialogError.value = ''
+  try {
+    await apiDelete(task.id)
+    tasks.value = tasks.value.filter(item => item.id !== task.id)
+    deleteDialog.value.close()
+    announcement.value = 'Tarefa excluída.'
+    await nextTick()
+    document.getElementById('conteudo')?.focus()
+  } catch (error) {
+    dialogError.value = error.response?.data?.message || 'Não foi possível excluir a tarefa.'
+  } finally {
+    saving.value = false
+  }
 }
 
-const getStatusLabel = (status) => {
-  const found = statuses.find(s => s.key === status)
-  return found ? found.label : status
+async function moveTask(task, status) {
+  if (task.status === status || task.status === 'completed' || movingTaskIds.has(task.id)) return
+  movingTaskIds.add(task.id)
+  moveError.value = ''
+  try {
+    const updated = await updateTask(task.id, { status })
+    tasks.value = tasks.value.map(item => item.id === task.id ? { ...item, ...updated } : item)
+    announcement.value = `“${task.title}” foi movida para ${taskStatuses[status].plural}.`
+    await nextTick()
+    focusTask(task.id)
+  } catch (error) {
+    moveError.value = error.response?.data?.message || 'Não foi possível mover a tarefa.'
+  } finally {
+    movingTaskIds.delete(task.id)
+  }
 }
 
-const canMoveTask = (event, currentStatus) => {
-  return currentStatus !== 'completed'
+function startDrag(event, task) {
+  event.dataTransfer.setData('text/plain', String(task.id))
+  event.dataTransfer.effectAllowed = 'move'
+  draggedTask.value = task
 }
 
-const openErrorModal = (message) => {
-  errorMessage.value = message
-  isErrorModalOpen.value = true
+function markTarget(event, status) {
+  if (!draggedTask.value || draggedTask.value.status === status) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'move'
+  dropTarget.value = status
 }
 
-const closeErrorModal = () => {
-  isErrorModalOpen.value = false
+function clearTarget(event, status) {
+  if (dropTarget.value === status && !event.currentTarget.contains(event.relatedTarget)) dropTarget.value = null
 }
-fetchTasks()
+
+function resetDrag() {
+  draggedTask.value = null
+  dropTarget.value = null
+}
+
+function dropTask(event, status) {
+  if (!draggedTask.value) return
+  event.preventDefault()
+  const task = draggedTask.value
+  resetDrag()
+  moveTask(task, status)
+}
+
+onMounted(() => {
+  clock = window.setInterval(() => { now.value = Date.now() }, 15000)
+  loadTasks()
+})
+onUnmounted(() => window.clearInterval(clock))
 </script>
